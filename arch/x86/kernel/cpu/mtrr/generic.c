@@ -764,7 +764,7 @@ void mtrr_wrmsr(unsigned msr, unsigned a, unsigned b)
  * @changed: pointer which indicates whether the MTRR needed to be changed
  * @msrwords: pointer to the MSR values which the MSR should have
  */
-static void set_fixed_range(int msr, bool *changed, unsigned int *msrwords)
+static void set_fixed_range(int block, int range, int msr, bool *changed, unsigned int *msrwords)
 {
 	unsigned lo, hi;
 
@@ -773,6 +773,13 @@ static void set_fixed_range(int msr, bool *changed, unsigned int *msrwords)
 	if (lo != msrwords[0] || hi != msrwords[1]) {
 		mtrr_wrmsr(msr, msrwords[0], msrwords[1]);
 		*changed = true;
+		if (mtrr_debug) {
+			int cpu = smp_processor_id();
+
+			pr_info("MTRR cpu %d fixed %d,%d: %08x%08x -> %08x%08x [bits %08x%08x]\n",
+				cpu, block, range, hi, lo, msrwords[1], msrwords[0],
+				hi ^ msrwords[1], lo ^ msrwords[0]);
+		}
 	}
 }
 
@@ -872,7 +879,8 @@ static int set_fixed_ranges(mtrr_type *frs)
 
 	while (fixed_range_blocks[++block].ranges) {
 		for (range = 0; range < fixed_range_blocks[block].ranges; range++)
-			set_fixed_range(fixed_range_blocks[block].base_msr + range,
+			set_fixed_range(block, range,
+					fixed_range_blocks[block].base_msr + range,
 					&changed, (unsigned int *)saved++);
 	}
 
@@ -886,6 +894,7 @@ static int set_fixed_ranges(mtrr_type *frs)
 static bool set_mtrr_var_ranges(unsigned int index, struct mtrr_var_range *vr)
 {
 	unsigned int lo, hi;
+	unsigned int blo, bhi;
 	bool changed = false;
 
 	rdmsr(MTRRphysBase_MSR(index), lo, hi);
@@ -895,6 +904,8 @@ static bool set_mtrr_var_ranges(unsigned int index, struct mtrr_var_range *vr)
 		mtrr_wrmsr(MTRRphysBase_MSR(index), vr->base_lo, vr->base_hi);
 		changed = true;
 	}
+	blo = lo;
+	bhi = hi;
 
 	rdmsr(MTRRphysMask_MSR(index), lo, hi);
 
@@ -903,6 +914,17 @@ static bool set_mtrr_var_ranges(unsigned int index, struct mtrr_var_range *vr)
 		mtrr_wrmsr(MTRRphysMask_MSR(index), vr->mask_lo, vr->mask_hi);
 		changed = true;
 	}
+
+	if (mtrr_debug && changed) {
+		int cpu = smp_processor_id();
+
+		pr_info("MTRR cpu %d variable %u %08x%08x/%08x%08x -> %08x%08x/%08x%08x [bits %08x%08x/%08x%08x]\n",
+			cpu, index,
+			bhi, blo, hi, lo,
+			vr->base_hi, vr->base_lo, vr->mask_hi, vr->mask_lo,
+			bhi ^ vr->base_hi, blo ^ vr->base_lo, hi ^ vr->mask_hi, lo ^ vr->mask_lo);
+	}
+
 	return changed;
 }
 
@@ -943,6 +965,15 @@ static unsigned long set_mtrr_state(void)
 		change_mask |= MTRR_CHANGE_MASK_DEFTYPE;
 	}
 
+	if (mtrr_debug) {
+		int cpu = smp_processor_id();
+
+		pr_info("MTRR cpu %d changes:%c%c%c\n", cpu,
+			change_mask & MTRR_CHANGE_MASK_VARIABLE ? 'V' : '_',
+			change_mask & MTRR_CHANGE_MASK_FIXED ? 'F' : '_',
+			change_mask & MTRR_CHANGE_MASK_DEFTYPE ? 'T' : '_');
+	}
+
 	return change_mask;
 }
 
@@ -953,12 +984,35 @@ void mtrr_disable(void)
 
 	/* Disable MTRRs, and set the default type to uncached */
 	mtrr_wrmsr(MSR_MTRRdefType, deftype_lo & MTRR_DEF_TYPE_DISABLE, deftype_hi);
+
+	if (mtrr_debug && !(deftype_lo & MTRR_DEF_TYPE_DISABLE)) {
+		int cpu = smp_processor_id();
+		u32 hi = deftype_hi;
+		u32 lo = deftype_lo & MTRR_DEF_TYPE_DISABLE;
+
+		pr_info("MTRR cpu %d disable: %08x%08x -> %08x%08x [bits %08x%08x]\n", cpu,
+			deftype_hi, deftype_lo, hi, lo,
+			deftype_hi ^ hi, deftype_lo ^ lo);
+	}
 }
 
 void mtrr_enable(void)
 {
+	u32 hi, lo;
+
+	if (mtrr_debug)
+		rdmsr(MSR_MTRRdefType, lo, hi);
+
 	/* Intel (P6) standard MTRRs */
 	mtrr_wrmsr(MSR_MTRRdefType, deftype_lo, deftype_hi);
+
+	if (mtrr_debug && (lo != deftype_lo || hi != deftype_hi)) {
+		int cpu = smp_processor_id();
+
+		pr_info("MTRR cpu %d enable: %08x%08x -> %08x%08x [bits %08x%08x]\n", cpu,
+			hi, lo, deftype_hi, deftype_lo,
+			hi ^ deftype_hi, lo ^ deftype_lo);
+	}
 }
 
 void mtrr_generic_set_state(void)
