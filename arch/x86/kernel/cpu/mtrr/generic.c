@@ -1027,15 +1027,17 @@ static void cache_enable(struct mtrr_work_state *state)
 		__write_cr4(state->cr4);
 }
 
-void mtrr_generic_set_state(void)
+bool mtrr_generic_set_state(void)
 {
 	unsigned long mask, count;
+	bool changed;
 	struct mtrr_work_state state;
 
 	cache_disable(&state);
 
 	/* Actually set the state */
 	mask = set_mtrr_state(&state);
+	changed = mask != 0;
 
 	/* Use the atomic bitops to update the global mask */
 	for (count = 0; count < sizeof(mask) * 8; ++count) {
@@ -1045,6 +1047,8 @@ void mtrr_generic_set_state(void)
 	}
 
 	cache_enable(&state);
+
+	return changed;
 }
 
 /**
